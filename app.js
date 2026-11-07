@@ -3,7 +3,7 @@
 
 const $ = (s) => document.querySelector(s);
 const GRAPH = "https://graph.microsoft.com/v1.0";
-const AUTORIDAD = "https://login.microsoftonline.com/common/oauth2/v2.0";
+const AUTORIDAD = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
 const SCOPES = "Files.Read offline_access";
 
 // Modo de prueba: en localhost con ?local se leen los ficheros del propio

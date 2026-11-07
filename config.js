@@ -1,7 +1,7 @@
 // Valores por defecto. También se pueden cambiar desde la pantalla de Ajustes de la app.
 window.CONFIG = {
   // "ID de aplicación (cliente)" de tu registro en Azure / Microsoft Entra.
-  clientId: "",
+  clientId: "6bfee322-f0e1-40e5-8978-0323091dde8e",
   // Ruta de la biblioteca dentro de tu OneDrive (sin barra inicial).
   rutaBiblioteca: "Biblioteca",
   // Ruta donde generar_indice.py deja indice.json.gz y descripciones/.

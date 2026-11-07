@@ -1,6 +1,6 @@
 // Guarda la "carcasa" de la app para que abra al instante.
 // Los datos (índice, portadas, libros) no pasan por aquí.
-const VERSION = "v1";
+const VERSION = "v2";
 const FICHEROS = ["./", "index.html", "app.js", "config.js", "estilo.css", "manifest.webmanifest",
   "icono.svg", "icono-192.png", "icono-512.png"];
 
