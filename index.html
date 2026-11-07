@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#3b2a1e">
+  <title>Mi Biblioteca</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icono.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icono-192.png">
+  <link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+  <header class="barra">
+    <button id="btn-volver" class="icono" hidden aria-label="Volver">‹</button>
+    <h1 id="titulo-barra">Mi Biblioteca</h1>
+    <button id="btn-ajustes" class="icono" aria-label="Ajustes">⚙</button>
+  </header>
+
+  <!-- Pantalla de inicio de sesión -->
+  <section id="v-login" class="vista" hidden>
+    <div class="centro">
+      <p class="grande">📚</p>
+      <p>Conecta con tu OneDrive para ver tu biblioteca de Calibre.</p>
+      <button id="btn-login" class="primario">Iniciar sesión con Microsoft</button>
+      <p id="login-aviso" class="aviso"></p>
+    </div>
+  </section>
+
+  <!-- Pantalla de carga -->
+  <section id="v-carga" class="vista" hidden>
+    <div class="centro">
+      <div class="spinner"></div>
+      <p id="carga-texto">Cargando…</p>
+    </div>
+  </section>
+
+  <!-- Lista / búsqueda -->
+  <section id="v-lista" class="vista" hidden>
+    <div class="buscador">
+      <input id="q" type="search" placeholder="Título, autor, serie, etiqueta…" autocomplete="off" enterkeyhint="search">
+      <div class="filtros">
+        <select id="orden" aria-label="Ordenar">
+          <option value="autor">Autor</option>
+          <option value="titulo">Título</option>
+          <option value="recientes">Añadidos recientemente</option>
+          <option value="serie">Serie</option>
+        </select>
+        <label class="chip"><input type="checkbox" id="f-noleidos"> No leídos</label>
+        <span id="contador" class="contador"></span>
+      </div>
+    </div>
+    <ul id="resultados" class="resultados"></ul>
+    <div id="centinela"></div>
+  </section>
+
+  <!-- Ficha del libro -->
+  <section id="v-libro" class="vista" hidden>
+    <article class="ficha">
+      <div class="ficha-cab">
+        <img id="l-portada" class="portada-grande" alt="">
+        <div>
+          <h2 id="l-titulo"></h2>
+          <p id="l-autores" class="autores"></p>
+          <p id="l-serie" class="serie"></p>
+          <p id="l-datos" class="datos"></p>
+        </div>
+      </div>
+      <div class="acciones">
+        <button id="btn-descargar" class="primario">⬇ Descargar EPUB</button>
+        <button id="btn-compartir">Abrir con…</button>
+      </div>
+      <p id="l-estado" class="aviso"></p>
+      <p id="l-etiquetas" class="etiquetas"></p>
+      <div id="l-descripcion" class="descripcion"></div>
+    </article>
+  </section>
+
+  <!-- Ajustes -->
+  <section id="v-ajustes" class="vista" hidden>
+    <form id="form-ajustes" class="ajustes">
+      <label>ID de la aplicación (Azure)
+        <input name="clientId" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off">
+      </label>
+      <label>Carpeta de la biblioteca en OneDrive
+        <input name="rutaBiblioteca" placeholder="Biblioteca">
+      </label>
+      <label>Carpeta del índice en OneDrive
+        <input name="rutaIndice" placeholder="CalibreMovil">
+      </label>
+      <button class="primario" type="submit">Guardar</button>
+      <hr>
+      <p id="info-indice" class="datos"></p>
+      <button type="button" id="btn-recargar">Volver a descargar el índice</button>
+      <button type="button" id="btn-logout">Cerrar sesión</button>
+    </form>
+  </section>
+
+  <script src="config.js"></script>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

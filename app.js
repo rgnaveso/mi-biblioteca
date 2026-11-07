@@ -1,0 +1,516 @@
+// Mi Biblioteca — visor de una biblioteca de Calibre guardada en OneDrive.
+// Sin dependencias: autenticación OAuth (PKCE) y Microsoft Graph con fetch.
+
+const $ = (s) => document.querySelector(s);
+const GRAPH = "https://graph.microsoft.com/v1.0";
+const AUTORIDAD = "https://login.microsoftonline.com/common/oauth2/v2.0";
+const SCOPES = "Files.Read offline_access";
+
+// Modo de prueba: en localhost con ?local se leen los ficheros del propio
+// servidor (carpeta ../prueba_local) en lugar de OneDrive.
+const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname) &&
+  new URLSearchParams(location.search).has("local");
+
+// ---------------------------------------------------------------- ajustes
+function ajustes() {
+  const guardados = JSON.parse(localStorage.getItem("ajustes") || "{}");
+  const a = { ...window.CONFIG, ...guardados };
+  for (const k of ["rutaBiblioteca", "rutaIndice"]) a[k] = (a[k] || "").replace(/^\/+|\/+$/g, "");
+  return a;
+}
+
+// ---------------------------------------------------------------- autenticación
+const redirectUri = () => location.origin + location.pathname;
+
+function b64url(bytes) {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function iniciarSesion() {
+  const { clientId } = ajustes();
+  if (!clientId) { location.hash = "ajustes"; return; }
+  const verificador = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const reto = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verificador)));
+  const estado = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  sessionStorage.setItem("pkce", JSON.stringify({ verificador, estado }));
+  const p = new URLSearchParams({
+    client_id: clientId, response_type: "code", redirect_uri: redirectUri(),
+    response_mode: "query", scope: SCOPES, code_challenge: reto,
+    code_challenge_method: "S256", state: estado,
+  });
+  location.assign(`${AUTORIDAD}/authorize?${p}`);
+}
+
+async function pedirToken(params) {
+  const r = await fetch(`${AUTORIDAD}/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: ajustes().clientId, scope: SCOPES, ...params }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error_description || j.error || "Error de autenticación");
+  localStorage.setItem("auth", JSON.stringify({
+    access: j.access_token, refresh: j.refresh_token,
+    expira: Date.now() + (j.expires_in - 60) * 1000,
+  }));
+}
+
+// Devuelve true si la URL traía un código de autorización y se canjeó.
+async function procesarRetornoLogin() {
+  const p = new URLSearchParams(location.search);
+  if (p.has("error")) {
+    history.replaceState(null, "", redirectUri());
+    throw new Error(p.get("error_description") || p.get("error"));
+  }
+  if (!p.has("code")) return false;
+  const guardado = JSON.parse(sessionStorage.getItem("pkce") || "{}");
+  history.replaceState(null, "", redirectUri());
+  if (guardado.estado !== p.get("state")) throw new Error("Respuesta de inicio de sesión no válida");
+  sessionStorage.removeItem("pkce");
+  await pedirToken({
+    grant_type: "authorization_code", code: p.get("code"),
+    redirect_uri: redirectUri(), code_verifier: guardado.verificador,
+  });
+  return true;
+}
+
+let renovando = null;
+async function token({ forzar = false } = {}) {
+  const a = JSON.parse(localStorage.getItem("auth") || "null");
+  if (!a) return null;
+  if (!forzar && a.expira > Date.now()) return a.access;
+  if (!a.refresh) return null;
+  renovando ??= pedirToken({ grant_type: "refresh_token", refresh_token: a.refresh })
+    .catch(() => localStorage.removeItem("auth"))
+    .finally(() => { renovando = null; });
+  await renovando;
+  return JSON.parse(localStorage.getItem("auth") || "null")?.access ?? null;
+}
+
+class SinSesion extends Error {}
+
+async function graph(ruta, opciones = {}) {
+  for (let intento = 0; intento < 2; intento++) {
+    const t = await token({ forzar: intento > 0 });
+    if (!t) throw new SinSesion("Sesión caducada");
+    const r = await fetch(GRAPH + ruta, {
+      ...opciones, headers: { ...(opciones.headers || {}), Authorization: `Bearer ${t}` },
+    });
+    if (r.status === 401 && intento === 0) continue;
+    if (!r.ok) {
+      const e = new Error(`OneDrive respondió ${r.status}`);
+      e.status = r.status;
+      throw e;
+    }
+    return r.json();
+  }
+  throw new SinSesion("Sesión caducada");
+}
+
+// ---------------------------------------------------------------- origen de datos
+const unir = (...partes) => partes.filter(Boolean).join("/");
+const rutaGraph = (ruta) => "/me/drive/root:/" + ruta.split("/").map(encodeURIComponent).join("/") + ":";
+
+const origen = LOCAL ? {
+  async metadatos(ruta) {
+    const r = await fetch("../prueba_local/" + ruta, { method: "HEAD" });
+    if (!r.ok) throw Object.assign(new Error("No encontrado"), { status: r.status });
+    return { eTag: r.headers.get("Last-Modified"), url: "../prueba_local/" + ruta };
+  },
+  async miniatura(ruta) { return "../prueba_local/" + ruta; },
+} : {
+  async metadatos(ruta) {
+    const j = await graph(rutaGraph(ruta));
+    return { eTag: j.eTag, url: j["@microsoft.graph.downloadUrl"], tam: j.size };
+  },
+  miniatura: (ruta, tam) => lotes.pedir(ruta, tam),
+};
+
+async function descargar(ruta) {
+  const m = await origen.metadatos(ruta);
+  const r = await fetch(m.url);
+  if (!r.ok) throw new Error(`Error ${r.status} al descargar`);
+  return r.blob();
+}
+
+async function gzipAJson(blob) {
+  const flujo = blob.stream().pipeThrough(new DecompressionStream("gzip"));
+  return JSON.parse(await new Response(flujo).text());
+}
+
+// Agrupa peticiones de miniaturas en lotes de 20 ($batch de Graph).
+const lotes = {
+  cola: [], temporizador: null, cache: new Map(),
+  pedir(ruta, tam = "medium") {
+    const clave = tam + "|" + ruta;
+    if (!this.cache.has(clave)) {
+      this.cache.set(clave, new Promise((ok, mal) => {
+        this.cola.push({ ruta, tam, ok, mal });
+        this.temporizador ??= setTimeout(() => this.enviar(), 40);
+      }));
+      this.cache.get(clave).catch(() => this.cache.delete(clave));
+    }
+    return this.cache.get(clave);
+  },
+  async enviar() {
+    this.temporizador = null;
+    while (this.cola.length) {
+      const grupo = this.cola.splice(0, 20);
+      try {
+        const j = await graph("/$batch", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ requests: grupo.map((g, i) => ({
+            id: String(i), method: "GET", url: `${rutaGraph(g.ruta)}/thumbnails/0/${g.tam}`,
+          })) }),
+        });
+        for (const resp of j.responses) {
+          const g = grupo[+resp.id];
+          resp.status === 200 ? g.ok(resp.body.url) : g.mal(new Error(String(resp.status)));
+        }
+      } catch (e) { grupo.forEach((g) => g.mal(e)); }
+    }
+  },
+};
+
+// ---------------------------------------------------------------- índice
+let LIBROS = [];          // objetos libro
+let POR_ID = new Map();
+let TROZO = 500;
+let GENERADO = "";
+const ordenes = {};       // caché de ordenaciones
+
+const normalizar = (s) => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
+async function cargarIndice({ forzar = false } = {}) {
+  const ruta = unir(ajustes().rutaIndice, "indice.json.gz");
+  textoCarga("Comprobando el índice…");
+  const cache = await caches.open("indice");
+  const meta = await origen.metadatos(ruta);
+  let guardado = await cache.match("indice");
+  if (forzar || !guardado || guardado.headers.get("x-etag") !== meta.eTag) {
+    textoCarga(`Descargando el índice${meta.tam ? ` (${(meta.tam / 1e6).toLocaleString("es", { maximumFractionDigits: 1 })} MB)` : ""}…`);
+    const r = await fetch(meta.url);
+    if (!r.ok) throw new Error(`Error ${r.status} al descargar el índice`);
+    const blob = await r.blob();
+    await cache.put("indice", new Response(blob, { headers: { "x-etag": meta.eTag || "" } }));
+    guardado = await cache.match("indice");
+  }
+  textoCarga("Preparando la biblioteca…");
+  const j = await gzipAJson(await guardado.blob());
+  const c = Object.fromEntries(j.campos.map((n, i) => [n, i]));
+  TROZO = j.trozo;
+  GENERADO = j.generado;
+  LIBROS = j.libros.map((f) => {
+    const l = {
+      id: f[c.id], titulo: f[c.titulo], autores: f[c.autores], autorOrden: f[c.autor_orden],
+      serie: f[c.serie], serieIndice: f[c.serie_indice], etiquetas: f[c.etiquetas],
+      anio: f[c.anio], paginas: f[c.paginas], leido: !!f[c.leido], ruta: f[c.ruta], fichero: f[c.fichero],
+    };
+    l.busqueda = normalizar([l.titulo, l.autores, l.serie, l.etiquetas].join(" | "));
+    return l;
+  });
+  POR_ID = new Map(LIBROS.map((l) => [l.id, l]));
+  for (const k in ordenes) delete ordenes[k];
+}
+
+function ordenar(criterio) {
+  if (ordenes[criterio]) return ordenes[criterio];
+  const col = new Intl.Collator("es", { sensitivity: "base", numeric: true });
+  const L = [...LIBROS];
+  const clave = {
+    autor: (l) => normalizar(l.autorOrden) + "\u0001" + normalizar(l.serie) + "\u0001" + String(l.serieIndice ?? 0).padStart(8, "0") + normalizar(l.titulo),
+    titulo: (l) => normalizar(l.titulo),
+    serie: (l) => (l.serie ? "0" + normalizar(l.serie) + "\u0001" + String(l.serieIndice ?? 0).padStart(8, "0") : "1" + normalizar(l.titulo)),
+  }[criterio];
+  if (criterio === "recientes") L.sort((a, b) => b.id - a.id);
+  else {
+    const k = new Map(L.map((l) => [l, clave(l)]));
+    L.sort((a, b) => (k.get(a) < k.get(b) ? -1 : k.get(a) > k.get(b) ? 1 : col.compare(a.titulo, b.titulo)));
+  }
+  return (ordenes[criterio] = L);
+}
+
+function buscar(texto, criterio, soloNoLeidos) {
+  const tokens = normalizar(texto).split(/\s+/).filter(Boolean);
+  return ordenar(criterio).filter((l) =>
+    (!soloNoLeidos || !l.leido) && tokens.every((t) => l.busqueda.includes(t)));
+}
+
+// ---------------------------------------------------------------- descripciones
+const trozos = new Map();
+function descripcion(id) {
+  const n = Math.floor(id / TROZO);
+  if (!trozos.has(n)) {
+    const ruta = unir(ajustes().rutaIndice, "descripciones", String(n).padStart(4, "0") + ".json.gz");
+    const p = descargar(ruta).then(gzipAJson).catch((e) => {
+      trozos.delete(n);
+      if (e.status === 404) return {};
+      throw e;
+    });
+    trozos.set(n, p);
+  }
+  return trozos.get(n).then((d) => d[String(id)] || "");
+}
+
+// HTML de Calibre -> HTML seguro (solo etiquetas de formato, sin atributos)
+const PERMITIDAS = new Set(["P", "BR", "B", "STRONG", "I", "EM", "U", "UL", "OL", "LI", "DIV", "SPAN", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6", "HR", "SUB", "SUP"]);
+function limpiarHtml(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const limpiar = (nodo) => {
+    for (const hijo of [...nodo.childNodes]) {
+      if (hijo.nodeType === Node.ELEMENT_NODE) {
+        if (["SCRIPT", "STYLE", "IFRAME", "OBJECT", "TEMPLATE"].includes(hijo.tagName)) { hijo.remove(); continue; }
+        limpiar(hijo);
+        if (PERMITIDAS.has(hijo.tagName)) [...hijo.attributes].forEach((a) => hijo.removeAttribute(a.name));
+        else hijo.replaceWith(...hijo.childNodes);
+      } else if (hijo.nodeType !== Node.TEXT_NODE) hijo.remove();
+    }
+  };
+  limpiar(doc.body);
+  return doc.body.innerHTML;
+}
+
+// ---------------------------------------------------------------- interfaz
+const vistas = ["login", "carga", "lista", "libro", "ajustes"];
+function mostrar(v, titulo = "Mi Biblioteca") {
+  vistas.forEach((n) => ($("#v-" + n).hidden = n !== v));
+  $("#titulo-barra").textContent = titulo;
+  $("#btn-volver").hidden = !["libro", "ajustes"].includes(v);
+  $("#btn-ajustes").hidden = v === "ajustes";
+}
+const textoCarga = (t) => ($("#carga-texto").textContent = t);
+
+function el(etiqueta, props = {}, ...hijos) {
+  const e = Object.assign(document.createElement(etiqueta), props);
+  e.append(...hijos.filter((h) => h != null));
+  return e;
+}
+
+const rutaPortada = (l) => unir(ajustes().rutaBiblioteca, l.ruta, "cover.jpg");
+const textoSerie = (l) => (l.serie ? `${l.serie}${l.serieIndice != null ? " #" + +l.serieIndice : ""}` : "");
+
+// Carga perezosa de portadas
+const observadorPortadas = new IntersectionObserver((entradas) => {
+  for (const e of entradas) {
+    if (!e.isIntersecting) continue;
+    observadorPortadas.unobserve(e.target);
+    const img = e.target;
+    origen.miniatura(img.dataset.ruta, "medium")
+      .then((url) => { img.src = url; })
+      .catch(() => img.classList.add("sin-portada"));
+  }
+}, { rootMargin: "300px" });
+
+let resultados = [];
+let mostrados = 0;
+const PAGINA = 40;
+
+function pintarMas() {
+  const ul = $("#resultados");
+  const frag = document.createDocumentFragment();
+  for (const l of resultados.slice(mostrados, mostrados + PAGINA)) {
+    const img = el("img", { className: "portada", alt: "", loading: "lazy" });
+    img.dataset.ruta = rutaPortada(l);
+    observadorPortadas.observe(img);
+    frag.append(el("li", {},
+      el("a", { href: `#libro/${l.id}` }, img,
+        el("div", { className: "info" },
+          el("strong", { textContent: l.titulo }),
+          el("span", { className: "autores", textContent: l.autores }),
+          l.serie ? el("span", { className: "serie", textContent: textoSerie(l) }) : null,
+          l.leido ? el("span", { className: "leido", textContent: "✓ Leído" }) : null))));
+  }
+  ul.append(frag);
+  mostrados += PAGINA;
+}
+
+let ultimoTexto = null;
+function actualizarLista() {
+  const q = $("#q").value, criterio = $("#orden").value, noLeidos = $("#f-noleidos").checked;
+  const firma = q + "|" + criterio + "|" + noLeidos;
+  if (firma === ultimoTexto) return;
+  ultimoTexto = firma;
+  sessionStorage.setItem("busqueda", JSON.stringify({ q, criterio, noLeidos }));
+  resultados = buscar(q, criterio, noLeidos);
+  $("#contador").textContent = `${resultados.length.toLocaleString("es")} libros`;
+  $("#resultados").replaceChildren();
+  mostrados = 0;
+  scrollLista = 0;
+  pintarMas();
+}
+
+new IntersectionObserver((e) => {
+  if (e[0].isIntersecting && mostrados < resultados.length) pintarMas();
+}, { rootMargin: "600px" }).observe($("#centinela"));
+
+let espera;
+$("#q").addEventListener("input", () => { clearTimeout(espera); espera = setTimeout(actualizarLista, 200); });
+$("#q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.target.blur(); actualizarLista(); } });
+$("#orden").addEventListener("change", actualizarLista);
+$("#f-noleidos").addEventListener("change", actualizarLista);
+
+function buscarTexto(t) {
+  $("#q").value = t;
+  location.hash = "";
+}
+
+let libroActual = null;
+let ficheroActual = null;
+
+let scrollLista = 0;
+async function verLibro(id) {
+  if (!$("#v-lista").hidden) scrollLista = window.scrollY;
+  const l = POR_ID.get(id);
+  if (!l) { location.hash = ""; return; }
+  libroActual = l;
+  ficheroActual = null;
+  mostrar("libro", l.titulo);
+  window.scrollTo(0, 0);
+
+  const portada = $("#l-portada");
+  portada.removeAttribute("src");
+  portada.classList.remove("sin-portada");
+  origen.miniatura(rutaPortada(l), "large")
+    .then((url) => { if (libroActual === l) portada.src = url; })
+    .catch(() => portada.classList.add("sin-portada"));
+
+  $("#l-titulo").textContent = l.titulo;
+  $("#l-autores").replaceChildren(...l.autores.split(" & ").flatMap((a, i) => [
+    i ? " & " : null, el("a", { href: "#", textContent: a, onclick: (e) => { e.preventDefault(); buscarTexto(a); } }),
+  ].filter(Boolean)));
+  $("#l-serie").replaceChildren(l.serie
+    ? el("a", { href: "#", textContent: textoSerie(l), onclick: (e) => { e.preventDefault(); $("#orden").value = "serie"; buscarTexto(l.serie); } })
+    : "");
+  $("#l-datos").textContent = [l.anio, l.paginas ? `${l.paginas} págs.` : null, l.leido ? "✓ Leído" : null]
+    .filter(Boolean).join(" · ");
+  $("#l-etiquetas").textContent = l.etiquetas;
+  $("#l-estado").textContent = "";
+  $("#btn-descargar").disabled = !l.fichero;
+  $("#btn-descargar").textContent = l.fichero ? "⬇ Descargar EPUB" : "Sin EPUB";
+  $("#btn-compartir").hidden = true;
+
+  const desc = $("#l-descripcion");
+  desc.innerHTML = '<p class="datos">Cargando descripción…</p>';
+  try {
+    const html = await descripcion(l.id);
+    if (libroActual === l) desc.innerHTML = html ? limpiarHtml(html) : '<p class="datos">Sin descripción.</p>';
+  } catch (e) {
+    if (libroActual === l) desc.innerHTML = '<p class="aviso">No se pudo cargar la descripción.</p>';
+    if (e instanceof SinSesion) pedirLogin();
+  }
+}
+
+$("#btn-descargar").addEventListener("click", async () => {
+  const l = libroActual;
+  const boton = $("#btn-descargar");
+  boton.disabled = true;
+  $("#l-estado").textContent = "Descargando…";
+  try {
+    const blob = await descargar(unir(ajustes().rutaBiblioteca, l.ruta, l.fichero));
+    const fichero = new File([blob], l.fichero, { type: "application/epub+zip" });
+    const a = el("a", { href: URL.createObjectURL(fichero), download: l.fichero });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    if (libroActual === l) {
+      ficheroActual = fichero;
+      $("#l-estado").textContent = `Guardado en Descargas (${(blob.size / 1e6).toLocaleString("es", { maximumFractionDigits: 1 })} MB).`;
+      $("#btn-compartir").hidden = !(navigator.canShare && navigator.canShare({ files: [fichero] }));
+    }
+  } catch (e) {
+    $("#l-estado").textContent = "No se pudo descargar: " + e.message;
+    if (e instanceof SinSesion) pedirLogin();
+  } finally { boton.disabled = false; }
+});
+
+$("#btn-compartir").addEventListener("click", async () => {
+  if (!ficheroActual) return;
+  try { await navigator.share({ files: [ficheroActual], title: libroActual.titulo }); }
+  catch (e) { if (e.name !== "AbortError") $("#l-estado").textContent = "No se pudo compartir: " + e.message; }
+});
+
+// Ajustes
+function verAjustes() {
+  mostrar("ajustes", "Ajustes");
+  const a = ajustes(), f = $("#form-ajustes");
+  for (const k of ["clientId", "rutaBiblioteca", "rutaIndice"]) f.elements[k].value = a[k] || "";
+  $("#info-indice").textContent = GENERADO
+    ? `Índice: ${LIBROS.length.toLocaleString("es")} libros, generado el ${new Date(GENERADO).toLocaleString("es")}.`
+    : "Índice no cargado.";
+  $("#btn-logout").hidden = LOCAL || !localStorage.getItem("auth");
+}
+$("#form-ajustes").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const f = e.target;
+  localStorage.setItem("ajustes", JSON.stringify(Object.fromEntries(
+    ["clientId", "rutaBiblioteca", "rutaIndice"].map((k) => [k, f.elements[k].value.trim()]))));
+  location.hash = "";
+  location.reload();
+});
+$("#btn-recargar").addEventListener("click", async () => {
+  await caches.delete("indice");
+  location.hash = "";
+  location.reload();
+});
+$("#btn-logout").addEventListener("click", () => {
+  localStorage.removeItem("auth");
+  location.hash = "";
+  location.reload();
+});
+
+$("#btn-volver").addEventListener("click", () => {
+  if (history.length > 1) history.back(); else location.hash = "";
+});
+$("#btn-ajustes").addEventListener("click", () => (location.hash = "ajustes"));
+$("#btn-login").addEventListener("click", iniciarSesion);
+
+function pedirLogin(aviso = "") {
+  mostrar("login");
+  $("#btn-ajustes").hidden = false;
+  $("#login-aviso").textContent = aviso ||
+    (ajustes().clientId ? "" : "Primero escribe el ID de la aplicación en Ajustes (⚙).");
+}
+
+// Enrutado por #hash (el botón Atrás de Android funciona solo)
+function enrutar() {
+  const h = location.hash.slice(1);
+  if (h === "ajustes") return verAjustes();
+  if (!LIBROS.length) return cargando ? mostrar("carga") : pedirLogin();
+  const m = h.match(/^libro\/(\d+)$/);
+  if (m) return verLibro(+m[1]);
+  mostrar("lista");
+  actualizarLista();
+  window.scrollTo(0, scrollLista);
+}
+window.addEventListener("hashchange", enrutar);
+
+// ---------------------------------------------------------------- arranque
+let cargando = true;
+async function arrancar() {
+  try { await arrancarInterno(); } finally { cargando = false; }
+}
+async function arrancarInterno() {
+  if ("serviceWorker" in navigator && !LOCAL) navigator.serviceWorker.register("sw.js").catch(() => {});
+  const previa = JSON.parse(sessionStorage.getItem("busqueda") || "null");
+  if (previa) {
+    $("#q").value = previa.q; $("#orden").value = previa.criterio; $("#f-noleidos").checked = previa.noLeidos;
+  }
+  mostrar("carga");
+  try {
+    if (!LOCAL) {
+      await procesarRetornoLogin();
+      if (!(await token())) {
+        if (location.hash === "#ajustes") return verAjustes();
+        return pedirLogin();
+      }
+    }
+    await cargarIndice();
+    enrutar();
+  } catch (e) {
+    console.error(e);
+    if (e instanceof SinSesion) return pedirLogin();
+    if (e.status === 404) return pedirLogin(`No encuentro "${unir(ajustes().rutaIndice, "indice.json.gz")}" en tu OneDrive. ¿Has ejecutado generar_indice.py y se ha sincronizado?`);
+    pedirLogin("Error: " + e.message);
+  }
+}
+arrancar();
