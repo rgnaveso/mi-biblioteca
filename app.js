@@ -33,7 +33,7 @@ async function iniciarSesion() {
   const verificador = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const reto = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verificador)));
   const estado = b64url(crypto.getRandomValues(new Uint8Array(16)));
-  sessionStorage.setItem("pkce", JSON.stringify({ verificador, estado }));
+  localStorage.setItem("pkce", JSON.stringify({ verificador, estado }));
   const p = new URLSearchParams({
     client_id: clientId, response_type: "code", redirect_uri: redirectUri(),
     response_mode: "query", scope: SCOPES, code_challenge: reto,
@@ -64,10 +64,10 @@ async function procesarRetornoLogin() {
     throw new Error(p.get("error_description") || p.get("error"));
   }
   if (!p.has("code")) return false;
-  const guardado = JSON.parse(sessionStorage.getItem("pkce") || "{}");
+  const guardado = JSON.parse(localStorage.getItem("pkce") || "{}");
   history.replaceState(null, "", redirectUri());
   if (guardado.estado !== p.get("state")) throw new Error("Respuesta de inicio de sesión no válida");
-  sessionStorage.removeItem("pkce");
+  localStorage.removeItem("pkce");
   await pedirToken({
     grant_type: "authorization_code", code: p.get("code"),
     redirect_uri: redirectUri(), code_verifier: guardado.verificador,
