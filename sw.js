@@ -1,8 +1,8 @@
 // Guarda la "carcasa" de la app para que abra al instante.
 // Los datos (índice, portadas, libros) no pasan por aquí.
-const VERSION = "v4";
+const VERSION = "v5";
 const FICHEROS = ["./", "index.html", "app.js", "config.js", "estilo.css", "manifest.webmanifest",
-  "icono.svg", "icono-192.png", "icono-512.png"];
+  "icono.svg", "icono-192.png", "icono-512.png", "icono-maskable-512.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open("app-" + VERSION).then((c) => c.addAll(FICHEROS)).then(() => self.skipWaiting()));
