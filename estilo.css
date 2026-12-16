@@ -5,7 +5,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root { --fondo: #171412; --tarjeta: #221d1a; --texto: #ece5de; --suave: #a59a91;
-          --acento: #e0a06a; --barra: #2a1f17; --borde: #3a322c; }
+    --acento: #e0a06a; --barra: #2a1f17; --borde: #3a322c; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; font: 16px/1.4 system-ui, sans-serif; background: var(--fondo); color: var(--texto); }
@@ -57,7 +57,11 @@ button:disabled { opacity: .5; }
   background: var(--borde); box-shadow: 0 2px 10px #0003; }
 .acciones { display: flex; gap: .6em; margin: 1.1em 0 .3em; }
 .acciones button { flex: 1; }
-.etiquetas { color: var(--suave); font-size: .9em; }
+.etiquetas { display: flex; flex-wrap: wrap; gap: .4em; margin: .6em 0; color: var(--suave); font-size: .9em; }
+.chip-etiqueta { display: inline-block; padding: .2em .65em; border-radius: 999px;
+  border: 1px solid var(--borde); background: var(--tarjeta); color: var(--acento);
+  text-decoration: none; font-size: .9em; transition: background .15s; }
+.chip-etiqueta:hover { background: var(--borde); }
 .descripcion { line-height: 1.55; }
 .descripcion p { margin: .6em 0; }
 

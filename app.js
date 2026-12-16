@@ -175,16 +175,31 @@ async function gzipAJson(blob) {
   return JSON.parse(await new Response(flujo).text());
 }
 
-// Agrupa peticiones de miniaturas en lotes de 20 ($batch de Graph).
+// Agrupa peticiones de miniaturas en lotes de 20 ($batch de Graph) y guarda los blobs en CacheStorage.
 const lotes = {
   cola: [], temporizador: null, cache: new Map(),
   pedir(ruta, tam = "medium") {
     const clave = tam + "|" + ruta;
     if (!this.cache.has(clave)) {
-      this.cache.set(clave, new Promise((ok, mal) => {
-        this.cola.push({ ruta, tam, ok, mal });
-        this.temporizador ??= setTimeout(() => this.enviar(), 40);
-      }));
+      this.cache.set(clave, (async () => {
+        const c = await caches.open("portadas-v1");
+        const req = new Request("https://portadas.local/" + encodeURIComponent(clave));
+        const guardada = await c.match(req);
+        if (guardada) return URL.createObjectURL(await guardada.blob());
+        const urlRemota = await new Promise((ok, mal) => {
+          this.cola.push({ ruta, tam, ok, mal });
+          this.temporizador ??= setTimeout(() => this.enviar(), 40);
+        });
+        try {
+          const r = await fetch(urlRemota);
+          if (r.ok) {
+            const blob = await r.blob();
+            await c.put(req, new Response(blob, { headers: { "Content-Type": blob.type || "image/jpeg" } }));
+            return URL.createObjectURL(blob);
+          }
+        } catch {}
+        return urlRemota;
+      })());
       this.cache.get(clave).catch(() => this.cache.delete(clave));
     }
     return this.cache.get(clave);
@@ -210,13 +225,13 @@ const lotes = {
 };
 
 // ---------------------------------------------------------------- índice
-let LIBROS = [];          // objetos libro
+let LIBROS = []; // objetos libro
 let POR_ID = new Map();
 let TROZO = 500;
 let GENERADO = "";
-const ordenes = {};       // caché de ordenaciones
+const ordenes = {}; // caché de ordenaciones
 
-const normalizar = (s) => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const normalizar = (s) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 async function cargarIndice({ forzar = false } = {}) {
   const ruta = unir(ajustes().rutaIndice, "indice.json.gz");
@@ -228,6 +243,8 @@ async function cargarIndice({ forzar = false } = {}) {
     textoCarga(`Descargando el índice${meta.tam ? ` (${(meta.tam / 1e6).toLocaleString("es", { maximumFractionDigits: 1 })} MB)` : ""}…`);
     const blob = await descargarUrl(meta.url, "descargar el índice");
     await cache.put("indice", new Response(blob, { headers: { "x-etag": meta.eTag || "" } }));
+    // Si cambia el índice, limpiamos la caché de bloques de descripciones para que se sincronicen
+    await caches.delete("descripciones-v1");
     guardado = await cache.match("indice");
   }
   textoCarga("Preparando la biblioteca…");
@@ -276,8 +293,18 @@ const trozos = new Map();
 function descripcion(id) {
   const n = Math.floor(id / TROZO);
   if (!trozos.has(n)) {
-    const ruta = unir(ajustes().rutaIndice, "descripciones", String(n).padStart(4, "0") + ".json.gz");
-    const p = descargar(ruta).then(gzipAJson).catch((e) => {
+    const nombreFich = String(n).padStart(4, "0") + ".json.gz";
+    const ruta = unir(ajustes().rutaIndice, "descripciones", nombreFich);
+    const p = (async () => {
+      const cache = await caches.open("descripciones-v1");
+      const req = new Request("https://descripciones.local/" + nombreFich);
+      const guardado = await cache.match(req);
+      if (guardado) return guardado.json();
+      const blob = await descargar(ruta);
+      const datos = await gzipAJson(blob);
+      await cache.put(req, new Response(JSON.stringify(datos), { headers: { "Content-Type": "application/json" } }));
+      return datos;
+    })().catch((e) => {
       trozos.delete(n);
       if (e.status === 404) return {};
       throw e;
@@ -418,7 +445,17 @@ async function verLibro(id) {
     : "");
   $("#l-datos").textContent = [l.anio, l.paginas ? `${l.paginas} págs.` : null, l.leido ? "✓ Leído" : null]
     .filter(Boolean).join(" · ");
-  $("#l-etiquetas").textContent = l.etiquetas;
+
+  const listaEtiquetas = (l.etiquetas || "").split(/\s*,\s*/).filter(Boolean);
+  $("#l-etiquetas").replaceChildren(...listaEtiquetas.map((et) =>
+    el("a", {
+      href: "#",
+      className: "chip-etiqueta",
+      textContent: et,
+      onclick: (e) => { e.preventDefault(); buscarTexto(et); },
+    })
+  ));
+
   $("#l-estado").textContent = "";
   $("#btn-descargar").disabled = !l.fichero;
   $("#btn-descargar").textContent = l.fichero ? "⬇ Descargar EPUB" : "Sin EPUB";
@@ -482,7 +519,11 @@ $("#form-ajustes").addEventListener("submit", (e) => {
   location.reload();
 });
 $("#btn-recargar").addEventListener("click", async () => {
-  await caches.delete("indice");
+  await Promise.all([
+    caches.delete("indice"),
+    caches.delete("descripciones-v1"),
+    caches.delete("portadas-v1"),
+  ]);
   location.hash = "";
   location.reload();
 });
