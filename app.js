@@ -19,6 +19,44 @@ function ajustes() {
   return a;
 }
 
+// ---------------------------------------------------------------- red
+const pausa = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+// Un fallo de red (TypeError de fetch, "Failed to fetch") no dice a qué servidor
+// no se pudo llegar: este error sí lo dice.
+function errorRed(que, url) {
+  const host = new URL(url, location.href).host;
+  return new Error(`Sin respuesta de ${host} al ${que}. Comprueba la conexión, o si un ` +
+    "bloqueador de anuncios, una VPN o un DNS privado está bloqueando ese servidor.");
+}
+
+// fetch que reintenta los fallos de red y, si no lo consigue, dice qué servidor falló.
+async function pedir(url, opciones, que, intentos = 2) {
+  for (let i = 1; ; i++) {
+    try { return await fetch(url, opciones); }
+    catch (e) {
+      if (!(e instanceof TypeError)) throw e;
+      if (i >= intentos) throw errorRed(que, url);
+      await pausa(1000 * i);
+    }
+  }
+}
+
+// Descarga un fichero entero; si la conexión se corta a mitad, vuelve a empezar.
+async function descargarUrl(url, que, intentos = 3) {
+  for (let i = 1; ; i++) {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`Error ${r.status} al ${que}`);
+      return await r.blob();
+    } catch (e) {
+      if (!(e instanceof TypeError)) throw e;
+      if (i >= intentos) throw errorRed(que, url);
+      await pausa(1500 * i);
+    }
+  }
+}
+
 // ---------------------------------------------------------------- autenticación
 const redirectUri = () => location.origin + location.pathname;
 
@@ -43,11 +81,11 @@ async function iniciarSesion() {
 }
 
 async function pedirToken(params) {
-  const r = await fetch(`${AUTORIDAD}/token`, {
+  const r = await pedir(`${AUTORIDAD}/token`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: ajustes().clientId, scope: SCOPES, ...params }),
-  });
+  }, "iniciar sesión con Microsoft");
   const j = await r.json();
   if (!r.ok) throw new Error(j.error_description || j.error || "Error de autenticación");
   localStorage.setItem("auth", JSON.stringify({
@@ -94,9 +132,9 @@ async function graph(ruta, opciones = {}) {
   for (let intento = 0; intento < 2; intento++) {
     const t = await token({ forzar: intento > 0 });
     if (!t) throw new SinSesion("Sesión caducada");
-    const r = await fetch(GRAPH + ruta, {
+    const r = await pedir(GRAPH + ruta, {
       ...opciones, headers: { ...(opciones.headers || {}), Authorization: `Bearer ${t}` },
-    });
+    }, "consultar OneDrive");
     if (r.status === 401 && intento === 0) continue;
     if (!r.ok) {
       const e = new Error(`OneDrive respondió ${r.status}`);
@@ -129,9 +167,7 @@ const origen = LOCAL ? {
 
 async function descargar(ruta) {
   const m = await origen.metadatos(ruta);
-  const r = await fetch(m.url);
-  if (!r.ok) throw new Error(`Error ${r.status} al descargar`);
-  return r.blob();
+  return descargarUrl(m.url, "descargar el fichero");
 }
 
 async function gzipAJson(blob) {
@@ -190,9 +226,7 @@ async function cargarIndice({ forzar = false } = {}) {
   let guardado = await cache.match("indice");
   if (forzar || !guardado || guardado.headers.get("x-etag") !== meta.eTag) {
     textoCarga(`Descargando el índice${meta.tam ? ` (${(meta.tam / 1e6).toLocaleString("es", { maximumFractionDigits: 1 })} MB)` : ""}…`);
-    const r = await fetch(meta.url);
-    if (!r.ok) throw new Error(`Error ${r.status} al descargar el índice`);
-    const blob = await r.blob();
+    const blob = await descargarUrl(meta.url, "descargar el índice");
     await cache.put("indice", new Response(blob, { headers: { "x-etag": meta.eTag || "" } }));
     guardado = await cache.match("indice");
   }
