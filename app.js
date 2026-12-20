@@ -472,22 +472,40 @@ async function verLibro(id) {
   }
 }
 
+// "Título - Autor.epub", sin los caracteres que Android o Windows no admiten en un nombre.
+function nombreFichero(l) {
+  const base = [l.titulo, l.autores].filter(Boolean).join(" - ")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ")
+    .replace(/\s+/g, " ").trim().slice(0, 150).replace(/[. ]+$/, "");
+  return base ? base + ".epub" : l.fichero;
+}
+
+function guardar(fichero) {
+  const a = el("a", { href: URL.createObjectURL(fichero), download: fichero.name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  $("#l-estado").textContent = `Guardado en Descargas como «${fichero.name}».`;
+}
+
+// En dos pasos: el navegador solo respeta el nombre del fichero si se guarda justo
+// después de pulsar. Si la descarga desde OneDrive tarda (en el móvil, casi siempre),
+// Chrome lo guarda con un nombre interno ilegible; entonces se pide un segundo toque.
 $("#btn-descargar").addEventListener("click", async () => {
   const l = libroActual;
   const boton = $("#btn-descargar");
+  if (ficheroActual) return guardar(ficheroActual);
   boton.disabled = true;
   $("#l-estado").textContent = "Descargando…";
   try {
     const blob = await descargar(unir(ajustes().rutaBiblioteca, l.ruta, l.fichero));
-    const fichero = new File([blob], l.fichero, { type: "application/epub+zip" });
-    const a = el("a", { href: URL.createObjectURL(fichero), download: l.fichero });
-    document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    if (libroActual === l) {
-      ficheroActual = fichero;
-      $("#l-estado").textContent = `Guardado en Descargas (${(blob.size / 1e6).toLocaleString("es", { maximumFractionDigits: 1 })} MB).`;
-      $("#btn-compartir").hidden = !(navigator.canShare && navigator.canShare({ files: [fichero] }));
-    }
+    const fichero = new File([blob], nombreFichero(l), { type: "application/epub+zip" });
+    if (libroActual !== l) return;
+    ficheroActual = fichero;
+    $("#btn-compartir").hidden = !(navigator.canShare && navigator.canShare({ files: [fichero] }));
+    if (navigator.userActivation?.isActive) return guardar(fichero);
+    boton.textContent = "💾 Guardar EPUB";
+    $("#l-estado").textContent = `Descargado (${(blob.size / 1e6).toLocaleString("es", { maximumFractionDigits: 1 })} MB). ` +
+      "Pulsa «Guardar EPUB» para guardarlo en Descargas.";
   } catch (e) {
     $("#l-estado").textContent = "No se pudo descargar: " + e.message;
     if (e instanceof SinSesion) pedirLogin();
