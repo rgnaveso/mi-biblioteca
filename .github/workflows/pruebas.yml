@@ -1,0 +1,37 @@
+name: Pruebas
+
+# Se ejecutan en los servidores de GitHub con cada push (también en las ramas de
+# las pull requests). No afectan a la web publicada ni a OneDrive.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Script del índice (generar_indice.py)
+        run: python -W error -m unittest discover -s tests -v
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Instalar Playwright y Chromium
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: App en el navegador
+        run: npm test
