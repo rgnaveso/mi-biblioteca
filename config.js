@@ -6,4 +6,6 @@ window.CONFIG = {
   rutaBiblioteca: "Biblioteca",
   // Ruta donde generar_indice.py deja indice.json.gz y descripciones/.
   rutaIndice: "CalibreMovil",
+  // Días a partir de los cuales la lista avisa de que el índice es antiguo (0 = nunca).
+  diasAviso: 14,
 };

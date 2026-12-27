@@ -14,6 +14,7 @@
   <header class="barra">
     <button id="btn-volver" class="icono" hidden aria-label="Volver">‹</button>
     <h1 id="titulo-barra">Mi Biblioteca</h1>
+    <button id="btn-explorar" class="icono" aria-label="Explorar autores, series y etiquetas" hidden>☰</button>
     <button id="btn-ajustes" class="icono" aria-label="Ajustes">⚙</button>
   </header>
 
@@ -46,10 +47,21 @@
           <option value="recientes">Añadidos recientemente</option>
           <option value="serie">Serie</option>
         </select>
-        <label class="chip"><input type="checkbox" id="f-noleidos"> No leídos</label>
+        <select id="mostrar" aria-label="Mostrar">
+          <option value="">Todos</option>
+          <option value="noleidos">No leídos</option>
+          <option value="leidos">Leídos</option>
+          <option value="quiero">🔖 Quiero leer</option>
+          <option value="favoritos">★ Favoritos</option>
+        </select>
+        <button type="button" id="btn-azar" class="mini">🎲 Al azar</button>
         <span id="contador" class="contador"></span>
       </div>
+      <div id="filtro-exacto" class="filtro-exacto" hidden>
+        <span></span><button type="button" class="mini" aria-label="Quitar filtro">✕</button>
+      </div>
     </div>
+    <p id="aviso-indice" class="aviso-indice" hidden></p>
     <ul id="resultados" class="resultados"></ul>
     <div id="centinela"></div>
   </section>
@@ -67,13 +79,39 @@
         </div>
       </div>
       <div class="acciones">
-        <button id="btn-descargar" class="primario">⬇ Descargar EPUB</button>
-        <button id="btn-compartir">Abrir con…</button>
+        <div id="formatos" class="formatos"></div>
+        <button id="btn-compartir" hidden>Abrir con…</button>
+      </div>
+      <div class="marcas">
+        <button type="button" id="m-favorito" aria-pressed="false">☆ Favorito</button>
+        <button type="button" id="m-quiero" aria-pressed="false">🔖 Quiero leer</button>
+        <button type="button" id="m-leido" aria-pressed="false">✓ Leído</button>
       </div>
       <p id="l-estado" class="aviso"></p>
       <p id="l-etiquetas" class="etiquetas"></p>
       <div id="l-descripcion" class="descripcion"></div>
     </article>
+  </section>
+
+  <!-- Explorar -->
+  <section id="v-explorar" class="vista" hidden>
+    <div class="buscador">
+      <nav class="pestanas">
+        <a href="#explorar/autor" data-tipo="autor">Autores</a>
+        <a href="#explorar/serie" data-tipo="serie">Series</a>
+        <a href="#explorar/etiqueta" data-tipo="etiqueta">Etiquetas</a>
+      </nav>
+      <input id="q-explorar" type="search" placeholder="Filtrar…" autocomplete="off" enterkeyhint="search">
+      <div class="filtros">
+        <select id="orden-explorar" aria-label="Ordenar">
+          <option value="nombre">Por nombre</option>
+          <option value="cantidad">Por nº de libros</option>
+        </select>
+        <span id="contador-explorar" class="contador"></span>
+      </div>
+    </div>
+    <ul id="lista-explorar" class="lista-explorar"></ul>
+    <div id="centinela-explorar"></div>
   </section>
 
   <!-- Ajustes -->
@@ -88,9 +126,13 @@
       <label>Carpeta del índice en OneDrive
         <input name="rutaIndice" placeholder="CalibreMovil">
       </label>
+      <label>Avisar si el índice tiene más de… (días; 0 = no avisar)
+        <input name="diasAviso" type="number" min="0" step="1" inputmode="numeric">
+      </label>
       <button class="primario" type="submit">Guardar</button>
       <hr>
       <p id="info-indice" class="datos"></p>
+      <p id="info-listas" class="datos"></p>
       <button type="button" id="btn-recargar">Volver a descargar el índice</button>
       <button type="button" id="btn-logout">Cerrar sesión</button>
     </form>
