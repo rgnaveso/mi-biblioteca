@@ -15,7 +15,7 @@ from pathlib import Path
 TROZO = 500
 CAMPOS = [
     "id", "titulo", "autores", "autor_orden", "serie", "serie_indice",
-    "etiquetas", "anio", "paginas", "leido", "ruta", "fichero"
+    "etiquetas", "anio", "paginas", "leido", "ruta", "fichero", "formatos"
 ]
 
 
@@ -95,9 +95,15 @@ def exportar(ruta_biblioteca: Path, ruta_salida: Path):
     for bid, tag in cur.fetchall():
         etiquetas_libro.setdefault(bid, []).append(tag)
 
-    # Fichero EPUB por libro
-    cur.execute("SELECT book, name FROM data WHERE UPPER(format) = 'EPUB'")
-    epub_libro = {bid: f"{nombre}.epub" for bid, nombre in cur.fetchall()}
+    # Ficheros por libro: todos los formatos, con el EPUB primero.
+    # "fichero" (solo EPUB) se mantiene para las versiones antiguas de la app.
+    cur.execute("SELECT book, UPPER(format), name FROM data ORDER BY book, UPPER(format)")
+    formatos_libro = {}
+    for bid, fmt, nombre in cur.fetchall():
+        formatos_libro.setdefault(bid, []).append([fmt, f"{nombre}.{fmt.lower()}"])
+    for lista in formatos_libro.values():
+        lista.sort(key=lambda f: (f[0] != "EPUB", f[0]))
+    epub_libro = {bid: f[0][1] for bid, f in formatos_libro.items() if f[0][0] == "EPUB"}
 
     # Descripciones (sinopsis)
     cur.execute("SELECT book, text FROM comments")
@@ -130,7 +136,7 @@ def exportar(ruta_biblioteca: Path, ruta_salida: Path):
         libros.append([
             bid, titulo or "", autores, autor_orden or autores,
             serie, s_idx, etiquetas, anio, paginas, leido,
-            (path or "").replace("\\", "/"), fichero
+            (path or "").replace("\\", "/"), fichero, formatos_libro.get(bid, [])
         ])
 
         if bid in comentarios:

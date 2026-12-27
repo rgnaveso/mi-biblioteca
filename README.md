@@ -9,7 +9,10 @@ Aplicación web progresiva (PWA) ligera y sin dependencias externas para explora
   - El índice completo (`indice.json.gz`) se descomprime en el navegador con `DecompressionStream("gzip")` y se guarda en `CacheStorage` validando su `eTag`.
   - Las miniaturas de portadas se solicitan en lotes de 20 (`/$batch`) y se guardan en caché local (`portadas-v1`) junto con los bloques de sinopsis (`descripciones-v1`).
 - **Filtrado rápido:** Búsqueda por título, autor, serie o etiqueta, ordenación con soporte de números de serie y chips interactivos en la ficha del libro para filtrar por autor, serie o etiqueta de un toque.
-- **Descarga y envío directo:** Descarga del archivo `.epub` o apertura directa en el lector del móvil mediante `navigator.share`.
+- **Explorar:** listas de autores, series y etiquetas con el número de libros de cada una, y botón «Al azar».
+- **Listas personales:** «Favoritos», «Quiero leer» y «Leído» se marcan desde la ficha y se guardan solo en el dispositivo (`localStorage`); la lista se filtra por cada una.
+- **Aviso de índice antiguo:** la lista avisa cuando el índice tiene más días de los indicados en Ajustes (14 por defecto; 0 lo desactiva).
+- **Descarga y envío directo:** un botón por cada formato del libro en Calibre (EPUB, PDF, MOBI, AZW3…), con nombre «Título - Autor», o apertura directa en el lector del móvil mediante `navigator.share`.
 
 ## Estructura de archivos
 

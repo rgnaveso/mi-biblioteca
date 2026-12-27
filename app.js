@@ -256,13 +256,16 @@ async function cargarIndice({ forzar = false } = {}) {
     const l = {
       id: f[c.id], titulo: f[c.titulo], autores: f[c.autores], autorOrden: f[c.autor_orden],
       serie: f[c.serie], serieIndice: f[c.serie_indice], etiquetas: f[c.etiquetas],
-      anio: f[c.anio], paginas: f[c.paginas], leido: !!f[c.leido], ruta: f[c.ruta], fichero: f[c.fichero],
+      anio: f[c.anio], paginas: f[c.paginas], leido: !!f[c.leido], ruta: f[c.ruta],
+      // Índices antiguos solo traen el EPUB en "fichero".
+      formatos: c.formatos != null ? f[c.formatos] : (f[c.fichero] ? [["EPUB", f[c.fichero]]] : []),
     };
     l.busqueda = normalizar([l.titulo, l.autores, l.serie, l.etiquetas].join(" | "));
     return l;
   });
   POR_ID = new Map(LIBROS.map((l) => [l.id, l]));
   for (const k in ordenes) delete ordenes[k];
+  for (const k in grupos) delete grupos[k];
 }
 
 function ordenar(criterio) {
@@ -282,10 +285,41 @@ function ordenar(criterio) {
   return (ordenes[criterio] = L);
 }
 
-function buscar(texto, criterio, soloNoLeidos) {
+// ---------------------------------------------------------------- listas personales
+// Se guardan solo en este dispositivo: id -> { f: favorito, q: quiero leer, l: leído (true/false) }.
+// "l" solo existe si contradice a Calibre; si no, manda lo que diga Calibre.
+const marcas = JSON.parse(localStorage.getItem("marcas") || "{}");
+const marca = (l, k) => marcas[l.id]?.[k];
+const estaLeido = (l) => marca(l, "l") ?? l.leido;
+function cambiarMarca(l, k, valor) {
+  const m = { ...marcas[l.id] };
+  if (valor === undefined) delete m[k]; else m[k] = valor;
+  if (Object.keys(m).length) marcas[l.id] = m; else delete marcas[l.id];
+  localStorage.setItem("marcas", JSON.stringify(marcas));
+  ultimoTexto = null; // la lista filtrada puede cambiar al volver
+}
+
+const etiquetasDe = (l) => (l.etiquetas || "").split(/\s*,\s*/).filter(Boolean);
+const autoresDe = (l) => (l.autores ? l.autores.split(" & ") : []);
+function valoresDe(l, tipo) {
+  if (tipo === "autor") return autoresDe(l);
+  if (tipo === "serie") return l.serie ? [l.serie] : [];
+  return etiquetasDe(l);
+}
+
+const FILTROS_MOSTRAR = {
+  noleidos: (l) => !estaLeido(l),
+  leidos: estaLeido,
+  quiero: (l) => marca(l, "q"),
+  favoritos: (l) => marca(l, "f"),
+};
+
+function buscar(texto, criterio, mostrarSolo, exacto) {
   const tokens = normalizar(texto).split(/\s+/).filter(Boolean);
-  return ordenar(criterio).filter((l) =>
-    (!soloNoLeidos || !l.leido) && tokens.every((t) => l.busqueda.includes(t)));
+  const pasa = FILTROS_MOSTRAR[mostrarSolo] || (() => true);
+  return ordenar(criterio).filter((l) => pasa(l) &&
+    (!exacto || valoresDe(l, exacto.tipo).includes(exacto.valor)) &&
+    tokens.every((t) => l.busqueda.includes(t)));
 }
 
 // ---------------------------------------------------------------- descripciones
@@ -333,12 +367,13 @@ function limpiarHtml(html) {
 }
 
 // ---------------------------------------------------------------- interfaz
-const vistas = ["login", "carga", "lista", "libro", "ajustes"];
+const vistas = ["login", "carga", "lista", "libro", "ajustes", "explorar"];
 function mostrar(v, titulo = "Mi Biblioteca") {
   vistas.forEach((n) => ($("#v-" + n).hidden = n !== v));
   $("#titulo-barra").textContent = titulo;
-  $("#btn-volver").hidden = !["libro", "ajustes"].includes(v);
+  $("#btn-volver").hidden = !["libro", "ajustes", "explorar"].includes(v);
   $("#btn-ajustes").hidden = v === "ajustes";
+  $("#btn-explorar").hidden = !["lista", "libro"].includes(v);
 }
 const textoCarga = (t) => ($("#carga-texto").textContent = t);
 
@@ -380,20 +415,44 @@ function pintarMas() {
           el("strong", { textContent: l.titulo }),
           el("span", { className: "autores", textContent: l.autores }),
           l.serie ? el("span", { className: "serie", textContent: textoSerie(l) }) : null,
-          l.leido ? el("span", { className: "leido", textContent: "✓ Leído" }) : null))));
+          estaLeido(l) || marca(l, "f") || marca(l, "q")
+            ? el("span", {},
+              estaLeido(l) ? el("span", { className: "leido", textContent: "✓ Leído " }) : null,
+              marca(l, "f") ? el("span", { className: "marca", textContent: "★ " }) : null,
+              marca(l, "q") ? el("span", { className: "marca", textContent: "🔖" }) : null)
+            : null))));
   }
   ul.append(frag);
   mostrados += PAGINA;
 }
 
+const NOMBRE_TIPO = { autor: "Autor", serie: "Serie", etiqueta: "Etiqueta" };
+let exacto = null; // { tipo: "autor" | "serie" | "etiqueta", valor }
+
+function pintarFiltroExacto() {
+  $("#filtro-exacto").hidden = !exacto;
+  if (exacto) $("#filtro-exacto span").textContent = `${NOMBRE_TIPO[exacto.tipo]}: ${exacto.valor}`;
+}
+
+function avisoIndice() {
+  const umbral = Number(ajustes().diasAviso) || 0;
+  const dias = GENERADO ? Math.floor((Date.now() - Date.parse(GENERADO)) / 864e5) : 0;
+  const aviso = $("#aviso-indice");
+  aviso.hidden = !(umbral > 0 && dias >= umbral);
+  aviso.textContent = `El índice es de hace ${dias} días. Para ver los libros nuevos, ejecuta ` +
+    "generar_indice.py en el ordenador y espera a que OneDrive lo sincronice.";
+}
+
 let ultimoTexto = null;
 function actualizarLista() {
-  const q = $("#q").value, criterio = $("#orden").value, noLeidos = $("#f-noleidos").checked;
-  const firma = q + "|" + criterio + "|" + noLeidos;
+  const q = $("#q").value, criterio = $("#orden").value, mostrarSolo = $("#mostrar").value;
+  pintarFiltroExacto();
+  avisoIndice();
+  const firma = JSON.stringify([q, criterio, mostrarSolo, exacto]);
   if (firma === ultimoTexto) return;
   ultimoTexto = firma;
-  sessionStorage.setItem("busqueda", JSON.stringify({ q, criterio, noLeidos }));
-  resultados = buscar(q, criterio, noLeidos);
+  sessionStorage.setItem("busqueda", JSON.stringify({ q, criterio, mostrarSolo, exacto }));
+  resultados = buscar(q, criterio, mostrarSolo, exacto);
   $("#contador").textContent = `${resultados.length.toLocaleString("es")} libros`;
   $("#resultados").replaceChildren();
   mostrados = 0;
@@ -409,15 +468,77 @@ let espera;
 $("#q").addEventListener("input", () => { clearTimeout(espera); espera = setTimeout(actualizarLista, 200); });
 $("#q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.target.blur(); actualizarLista(); } });
 $("#orden").addEventListener("change", actualizarLista);
-$("#f-noleidos").addEventListener("change", actualizarLista);
+$("#mostrar").addEventListener("change", actualizarLista);
+$("#filtro-exacto button").addEventListener("click", () => { exacto = null; actualizarLista(); });
+$("#btn-azar").addEventListener("click", () => {
+  if (resultados.length) location.hash = `libro/${resultados[Math.floor(Math.random() * resultados.length)].id}`;
+});
 
-function buscarTexto(t) {
-  $("#q").value = t;
-  location.hash = "";
+// Muestra solo los libros de ese autor, serie o etiqueta (coincidencia exacta).
+function filtrarPor(tipo, valor) {
+  exacto = { tipo, valor };
+  $("#q").value = "";
+  if (tipo === "serie") $("#orden").value = "serie";
+  if (location.hash.slice(1)) location.hash = ""; else enrutar();
 }
 
+// ---------------------------------------------------------------- explorar
+const grupos = {};
+function agrupar(tipo) {
+  if (grupos[tipo]) return grupos[tipo];
+  const cuenta = new Map(), orden = new Map();
+  for (const l of LIBROS) {
+    const valores = valoresDe(l, tipo);
+    for (const v of valores) cuenta.set(v, (cuenta.get(v) || 0) + 1);
+    // Para ordenar autores por apellido: el author_sort de Calibre de sus libros en solitario.
+    if (tipo === "autor" && valores.length === 1 && l.autorOrden) orden.set(valores[0], l.autorOrden);
+  }
+  const col = new Intl.Collator("es", { sensitivity: "base", numeric: true });
+  return (grupos[tipo] = [...cuenta].map(([nombre, n]) => ({
+    nombre, n, busqueda: normalizar(nombre), clave: orden.get(nombre) || nombre,
+  })).sort((a, b) => col.compare(a.clave, b.clave)));
+}
+
+let tipoExplorar = "autor", listaExplorar = [], mostradosExplorar = 0, firmaExplorar = null;
+function verExplorar(tipo) {
+  if (tipo !== tipoExplorar) $("#q-explorar").value = ""; // el filtro de una pestaña no sirve en otra
+  tipoExplorar = tipo;
+  mostrar("explorar", "Explorar");
+  document.querySelectorAll(".pestanas a").forEach((a) => a.classList.toggle("activa", a.dataset.tipo === tipo));
+  actualizarExplorar();
+}
+function actualizarExplorar() {
+  const q = normalizar($("#q-explorar").value).trim(), criterio = $("#orden-explorar").value;
+  const firma = JSON.stringify([tipoExplorar, q, criterio]);
+  if (firma === firmaExplorar) return;
+  firmaExplorar = firma;
+  listaExplorar = agrupar(tipoExplorar).filter((g) => g.busqueda.includes(q));
+  if (criterio === "cantidad") listaExplorar = [...listaExplorar].sort((a, b) => b.n - a.n);
+  $("#contador-explorar").textContent = listaExplorar.length.toLocaleString("es");
+  $("#lista-explorar").replaceChildren();
+  mostradosExplorar = 0;
+  window.scrollTo(0, 0);
+  pintarMasExplorar();
+}
+function pintarMasExplorar() {
+  const tipo = tipoExplorar;
+  $("#lista-explorar").append(...listaExplorar.slice(mostradosExplorar, mostradosExplorar + 100).map((g) =>
+    el("li", {}, el("a", { href: "#", onclick: (e) => { e.preventDefault(); filtrarPor(tipo, g.nombre); } },
+      el("span", { textContent: g.nombre }),
+      el("span", { className: "n", textContent: g.n.toLocaleString("es") })))));
+  mostradosExplorar += 100;
+}
+new IntersectionObserver((e) => {
+  if (e[0].isIntersecting && mostradosExplorar < listaExplorar.length) pintarMasExplorar();
+}, { rootMargin: "600px" }).observe($("#centinela-explorar"));
+let esperaExplorar;
+$("#q-explorar").addEventListener("input", () => { clearTimeout(esperaExplorar); esperaExplorar = setTimeout(actualizarExplorar, 200); });
+$("#orden-explorar").addEventListener("change", actualizarExplorar);
+$("#btn-explorar").addEventListener("click", () => (location.hash = "explorar/" + tipoExplorar));
+
 let libroActual = null;
-let ficheroActual = null;
+let ficheroActual = null;            // último fichero descargado, para «Abrir con…»
+let ficherosLibro = new Map();       // formato -> File ya descargado de este libro
 
 let scrollLista = 0;
 async function verLibro(id) {
@@ -426,6 +547,7 @@ async function verLibro(id) {
   if (!l) { location.hash = ""; return; }
   libroActual = l;
   ficheroActual = null;
+  ficherosLibro = new Map();
   mostrar("libro", l.titulo);
   window.scrollTo(0, 0);
 
@@ -437,28 +559,31 @@ async function verLibro(id) {
     .catch(() => portada.classList.add("sin-portada"));
 
   $("#l-titulo").textContent = l.titulo;
-  $("#l-autores").replaceChildren(...l.autores.split(" & ").flatMap((a, i) => [
-    i ? " & " : null, el("a", { href: "#", textContent: a, onclick: (e) => { e.preventDefault(); buscarTexto(a); } }),
+  $("#l-autores").replaceChildren(...autoresDe(l).flatMap((a, i) => [
+    i ? " & " : null, el("a", { href: "#", textContent: a, onclick: (e) => { e.preventDefault(); filtrarPor("autor", a); } }),
   ].filter(Boolean)));
   $("#l-serie").replaceChildren(l.serie
-    ? el("a", { href: "#", textContent: textoSerie(l), onclick: (e) => { e.preventDefault(); $("#orden").value = "serie"; buscarTexto(l.serie); } })
+    ? el("a", { href: "#", textContent: textoSerie(l), onclick: (e) => { e.preventDefault(); filtrarPor("serie", l.serie); } })
     : "");
-  $("#l-datos").textContent = [l.anio, l.paginas ? `${l.paginas} págs.` : null, l.leido ? "✓ Leído" : null]
-    .filter(Boolean).join(" · ");
+  pintarDatos(l);
+  pintarMarcas(l);
 
-  const listaEtiquetas = (l.etiquetas || "").split(/\s*,\s*/).filter(Boolean);
-  $("#l-etiquetas").replaceChildren(...listaEtiquetas.map((et) =>
+  $("#l-etiquetas").replaceChildren(...etiquetasDe(l).map((et) =>
     el("a", {
       href: "#",
       className: "chip-etiqueta",
       textContent: et,
-      onclick: (e) => { e.preventDefault(); buscarTexto(et); },
+      onclick: (e) => { e.preventDefault(); filtrarPor("etiqueta", et); },
     })
   ));
 
   $("#l-estado").textContent = "";
-  $("#btn-descargar").disabled = !l.fichero;
-  $("#btn-descargar").textContent = l.fichero ? "⬇ Descargar EPUB" : "Sin EPUB";
+  $("#formatos").replaceChildren(...(l.formatos.length
+    ? l.formatos.map(([fmt, fichero], i) => el("button", {
+      className: i ? "" : "primario", textContent: `⬇ ${fmt}`,
+      onclick: (e) => descargarFormato(l, fmt, fichero, e.currentTarget),
+    }))
+    : [el("button", { disabled: true, textContent: "Sin ficheros" })]));
   $("#btn-compartir").hidden = true;
 
   const desc = $("#l-descripcion");
@@ -472,13 +597,51 @@ async function verLibro(id) {
   }
 }
 
+function pintarDatos(l) {
+  $("#l-datos").textContent = [l.anio, l.paginas ? `${l.paginas} págs.` : null, estaLeido(l) ? "✓ Leído" : null]
+    .filter(Boolean).join(" · ");
+}
+
+function pintarMarcas(l) {
+  const pon = (id, activo, si, no) => {
+    const b = $(id);
+    b.setAttribute("aria-pressed", String(!!activo));
+    b.textContent = activo ? si : no;
+  };
+  pon("#m-favorito", marca(l, "f"), "★ Favorito", "☆ Favorito");
+  pon("#m-quiero", marca(l, "q"), "🔖 Quiero leer ✓", "🔖 Quiero leer");
+  pon("#m-leido", estaLeido(l), "✓ Leído", "Marcar leído");
+}
+
+$("#m-favorito").addEventListener("click", () => {
+  cambiarMarca(libroActual, "f", marca(libroActual, "f") ? undefined : true);
+  pintarMarcas(libroActual);
+});
+$("#m-quiero").addEventListener("click", () => {
+  cambiarMarca(libroActual, "q", marca(libroActual, "q") ? undefined : true);
+  pintarMarcas(libroActual);
+});
+$("#m-leido").addEventListener("click", () => {
+  const l = libroActual, nuevo = !estaLeido(l);
+  cambiarMarca(l, "l", nuevo === l.leido ? undefined : nuevo);
+  pintarMarcas(l);
+  pintarDatos(l);
+});
+
 // "Título - Autor.epub", sin los caracteres que Android o Windows no admiten en un nombre.
-function nombreFichero(l) {
+function nombreFichero(l, fmt, fichero) {
   const base = [l.titulo, l.autores].filter(Boolean).join(" - ")
     .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ")
     .replace(/\s+/g, " ").trim().slice(0, 150).replace(/[. ]+$/, "");
-  return base ? base + ".epub" : l.fichero;
+  return base ? `${base}.${fmt.toLowerCase()}` : fichero;
 }
+
+const TIPOS_MIME = {
+  EPUB: "application/epub+zip", PDF: "application/pdf", MOBI: "application/x-mobipocket-ebook",
+  AZW3: "application/vnd.amazon.ebook", AZW: "application/vnd.amazon.ebook", FB2: "application/x-fictionbook+xml",
+  CBZ: "application/vnd.comicbook+zip", CBR: "application/vnd.comicbook-rar", TXT: "text/plain",
+  RTF: "application/rtf", DOCX: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+};
 
 function guardar(fichero) {
   const a = el("a", { href: URL.createObjectURL(fichero), download: fichero.name });
@@ -490,27 +653,26 @@ function guardar(fichero) {
 // En dos pasos: el navegador solo respeta el nombre del fichero si se guarda justo
 // después de pulsar. Si la descarga desde OneDrive tarda (en el móvil, casi siempre),
 // Chrome lo guarda con un nombre interno ilegible; entonces se pide un segundo toque.
-$("#btn-descargar").addEventListener("click", async () => {
-  const l = libroActual;
-  const boton = $("#btn-descargar");
-  if (ficheroActual) return guardar(ficheroActual);
+async function descargarFormato(l, fmt, fichero, boton) {
+  if (ficherosLibro.has(fmt)) return guardar(ficherosLibro.get(fmt));
   boton.disabled = true;
-  $("#l-estado").textContent = "Descargando…";
+  $("#l-estado").textContent = `Descargando ${fmt}…`;
   try {
-    const blob = await descargar(unir(ajustes().rutaBiblioteca, l.ruta, l.fichero));
-    const fichero = new File([blob], nombreFichero(l), { type: "application/epub+zip" });
+    const blob = await descargar(unir(ajustes().rutaBiblioteca, l.ruta, fichero));
+    const f = new File([blob], nombreFichero(l, fmt, fichero), { type: TIPOS_MIME[fmt] || "application/octet-stream" });
     if (libroActual !== l) return;
-    ficheroActual = fichero;
-    $("#btn-compartir").hidden = !(navigator.canShare && navigator.canShare({ files: [fichero] }));
-    if (navigator.userActivation?.isActive) return guardar(fichero);
-    boton.textContent = "💾 Guardar EPUB";
+    ficherosLibro.set(fmt, f);
+    ficheroActual = f;
+    $("#btn-compartir").hidden = !(navigator.canShare && navigator.canShare({ files: [f] }));
+    if (navigator.userActivation?.isActive) return guardar(f);
+    boton.textContent = `💾 Guardar ${fmt}`;
     $("#l-estado").textContent = `Descargado (${(blob.size / 1e6).toLocaleString("es", { maximumFractionDigits: 1 })} MB). ` +
-      "Pulsa «Guardar EPUB» para guardarlo en Descargas.";
+      `Pulsa «Guardar ${fmt}» para guardarlo en Descargas.`;
   } catch (e) {
     $("#l-estado").textContent = "No se pudo descargar: " + e.message;
     if (e instanceof SinSesion) pedirLogin();
   } finally { boton.disabled = false; }
-});
+}
 
 $("#btn-compartir").addEventListener("click", async () => {
   if (!ficheroActual) return;
@@ -519,20 +681,24 @@ $("#btn-compartir").addEventListener("click", async () => {
 });
 
 // Ajustes
+const CAMPOS_AJUSTES = ["clientId", "rutaBiblioteca", "rutaIndice", "diasAviso"];
 function verAjustes() {
   mostrar("ajustes", "Ajustes");
   const a = ajustes(), f = $("#form-ajustes");
-  for (const k of ["clientId", "rutaBiblioteca", "rutaIndice"]) f.elements[k].value = a[k] || "";
+  for (const k of CAMPOS_AJUSTES) f.elements[k].value = a[k] ?? "";
   $("#info-indice").textContent = GENERADO
     ? `Índice: ${LIBROS.length.toLocaleString("es")} libros, generado el ${new Date(GENERADO).toLocaleString("es")}.`
     : "Índice no cargado.";
+  const n = (k) => Object.values(marcas).filter((m) => m[k] !== undefined).length;
+  $("#info-listas").textContent = `Tus listas, guardadas solo en este dispositivo: ${n("f")} favoritos, ` +
+    `${n("q")} en «Quiero leer» y ${n("l")} cambios de leído respecto a Calibre.`;
   $("#btn-logout").hidden = LOCAL || !localStorage.getItem("auth");
 }
 $("#form-ajustes").addEventListener("submit", (e) => {
   e.preventDefault();
   const f = e.target;
   localStorage.setItem("ajustes", JSON.stringify(Object.fromEntries(
-    ["clientId", "rutaBiblioteca", "rutaIndice"].map((k) => [k, f.elements[k].value.trim()]))));
+    CAMPOS_AJUSTES.map((k) => [k, f.elements[k].value.trim()]))));
   location.hash = "";
   location.reload();
 });
@@ -569,6 +735,8 @@ function enrutar() {
   const h = location.hash.slice(1);
   if (h === "ajustes") return verAjustes();
   if (!LIBROS.length) return cargando ? mostrar("carga") : pedirLogin();
+  const ex = h.match(/^explorar\/(autor|serie|etiqueta)$/);
+  if (ex) return verExplorar(ex[1]);
   const m = h.match(/^libro\/(\d+)$/);
   if (m) return verLibro(+m[1]);
   mostrar("lista");
@@ -586,7 +754,9 @@ async function arrancarInterno() {
   if ("serviceWorker" in navigator && !LOCAL) navigator.serviceWorker.register("sw.js").catch(() => {});
   const previa = JSON.parse(sessionStorage.getItem("busqueda") || "null");
   if (previa) {
-    $("#q").value = previa.q; $("#orden").value = previa.criterio; $("#f-noleidos").checked = previa.noLeidos;
+    $("#q").value = previa.q; $("#orden").value = previa.criterio;
+    $("#mostrar").value = previa.mostrarSolo ?? (previa.noLeidos ? "noleidos" : "");
+    exacto = previa.exacto || null;
   }
   mostrar("carga");
   try {
