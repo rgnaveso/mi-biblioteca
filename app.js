@@ -175,6 +175,18 @@ async function gzipAJson(blob) {
   return JSON.parse(await new Response(flujo).text());
 }
 
+// Las portadas guardadas en el móvil tienen un tope: al pasarlo se borran las más antiguas
+// (CacheStorage devuelve las entradas en el orden en que se guardaron).
+const MAX_PORTADAS = 2000;
+let portadasNuevas = 0;
+async function recortarPortadas(max = MAX_PORTADAS) {
+  const c = await caches.open("portadas-v1");
+  const claves = await c.keys();
+  const sobran = claves.length - max;
+  if (sobran > 0) await Promise.all(claves.slice(0, sobran).map((k) => c.delete(k)));
+  return Math.min(claves.length, max);
+}
+
 // Agrupa peticiones de miniaturas en lotes de 20 ($batch de Graph) y guarda los blobs en CacheStorage.
 const lotes = {
   cola: [], temporizador: null, cache: new Map(),
@@ -195,6 +207,7 @@ const lotes = {
           if (r.ok) {
             const blob = await r.blob();
             await c.put(req, new Response(blob, { headers: { "Content-Type": blob.type || "image/jpeg" } }));
+            if (++portadasNuevas % 100 === 0) recortarPortadas().catch(() => {});
             return URL.createObjectURL(blob);
           }
         } catch {}
@@ -693,6 +706,18 @@ function verAjustes() {
   $("#info-listas").textContent = `Tus listas, guardadas solo en este dispositivo: ${n("f")} favoritos, ` +
     `${n("q")} en «Quiero leer» y ${n("l")} cambios de leído respecto a Calibre.`;
   $("#btn-logout").hidden = LOCAL || !localStorage.getItem("auth");
+  infoAlmacen();
+}
+async function infoAlmacen() {
+  const p = $("#info-almacen");
+  try {
+    const n = await recortarPortadas();
+    const { usage } = (await navigator.storage?.estimate?.()) || {};
+    const persistente = await navigator.storage?.persisted?.();
+    p.textContent = `Portadas guardadas: ${n.toLocaleString("es")} de ${MAX_PORTADAS.toLocaleString("es")} como máximo.` +
+      (usage ? ` La app ocupa ${(usage / 1e6).toLocaleString("es", { maximumFractionDigits: 0 })} MB en este dispositivo` +
+        (persistente ? " y el navegador no la borrará por falta de espacio." : ".") : "");
+  } catch { p.textContent = ""; }
 }
 $("#form-ajustes").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -710,6 +735,11 @@ $("#btn-recargar").addEventListener("click", async () => {
   ]);
   location.hash = "";
   location.reload();
+});
+$("#btn-borrar-portadas").addEventListener("click", async () => {
+  await caches.delete("portadas-v1");
+  lotes.cache.clear();
+  infoAlmacen();
 });
 $("#btn-logout").addEventListener("click", () => {
   localStorage.removeItem("auth");
@@ -769,6 +799,9 @@ async function arrancarInterno() {
     }
     await cargarIndice();
     enrutar();
+    // Que el navegador no borre el índice ni las portadas por su cuenta cuando falte espacio.
+    navigator.storage?.persist?.().catch(() => {});
+    recortarPortadas().catch(() => {});
   } catch (e) {
     console.error(e);
     if (e instanceof SinSesion) return pedirLogin();
